@@ -14,6 +14,7 @@ class Vc {
   static class Entry { String name; boolean dir, contig; long size, valid, cluster; }
 
   private final Src src;
+  private Ntfs ntfs;
   private Cipher dec, tw;
   private long dataOff, fatOff, heapOff, rootOff;
   private int csize, type, rootLen;
@@ -112,7 +113,7 @@ class Vc {
     return (int) c.getValue();
   }
 
-  private byte[] read(long pos, int len) throws Exception {
+  synchronized byte[] read(long pos, int len) throws Exception {
     long a = dataOff + pos, start = a & ~511L;
     byte[] c = new byte[(int) (((a + len + 511) & ~511L) - start)];
     src.read(start, c, 0, c.length);
@@ -123,7 +124,7 @@ class Vc {
   private void mount() throws Exception {
     ByteBuffer b = ByteBuffer.wrap(read(0, 512)).order(ByteOrder.LITTLE_ENDIAN);
     String id = new String(b.array(), 3, 8, StandardCharsets.US_ASCII);
-    if (id.startsWith("NTFS")) throw new IOException("A kötet NTFS, ez még nem támogatott");
+    if (id.startsWith("NTFS")) { ntfs = new Ntfs(this, b); return; }
     if (id.equals("EXFAT   ")) {
       int bps = 1 << b.get(108);
       type = 64;
@@ -163,26 +164,82 @@ class Vc {
 
   private long at(long c) { return heapOff + (c - 2) * csize; }
 
-  /** size < 0: a lánc végéig olvas (könyvtárak). */
-  void copy(Entry e, OutputStream out) throws Exception {
-    long left = e.size < 0 ? Long.MAX_VALUE : e.contig ? e.valid : e.size, c = e.cluster, total = 0;
-    while (left > 0 && c >= 2) {
-      long first = c;
-      int run = 0;
-      do {
-        run += csize;
-        c = e.contig ? c + 1 : next(c);
-      } while (run < left && run < 262144 && c == first + run / csize);
-      int n = (int) Math.min(run, left);
-      out.write(read(at(first), n));
-      left -= n;
-      total += n;
-      if (e.size < 0 && total > 64 << 20) throw new IOException("Sérült könyvtár");
+  /** Egy fájl tartalma, tetszőleges pozícióról olvasható. */
+  static class Data {
+    private final Vc v;
+    long size, valid;
+    byte[] resident;
+    final TreeMap<Long, long[]> ext = new TreeMap<>(); // fájloffset -> {pozíció vagy -1, hossz}
+
+    Data(Vc v) { this.v = v; }
+
+    void add(long disk, long len) {
+      Map.Entry<Long, long[]> l = ext.lastEntry();
+      if (l != null && l.getValue()[0] + l.getValue()[1] == disk) l.getValue()[1] += len;
+      else ext.put(l == null ? 0 : l.getKey() + l.getValue()[1], new long[]{disk, len});
     }
-    if (e.size >= 0) for (long z = e.contig ? e.size - e.valid : 0; z > 0; z -= 65536) out.write(new byte[(int) Math.min(z, 65536)]);
+
+    int read(long pos, byte[] out, int off, int len) throws Exception {
+      len = (int) Math.max(0, Math.min(len, size - pos));
+      if (resident != null) {
+        if (len > 0) System.arraycopy(resident, (int) pos, out, off, len);
+        return len;
+      }
+      for (int done = 0, n; done < len; done += n) {
+        long p = pos + done;
+        Map.Entry<Long, long[]> x = ext.floorEntry(p);
+        long in = x == null ? 0 : p - x.getKey();
+        n = len - done;
+        if (p < valid) {
+          if (x == null || in >= x.getValue()[1]) throw new IOException("Hiányzó fájlrész");
+          n = (int) Math.min(n, Math.min(x.getValue()[1] - in, valid - p));
+        }
+        if (p >= valid || x.getValue()[0] < 0) Arrays.fill(out, off + done, off + done + n, (byte) 0);
+        else System.arraycopy(v.read(x.getValue()[0] + in, n), 0, out, off + done, n);
+      }
+      return len;
+    }
+
+    byte[] bytes() throws Exception {
+      if (size > 64 << 20) throw new IOException("Túl nagy könyvtáradat");
+      byte[] d = new byte[(int) size];
+      read(0, d, 0, d.length);
+      return d;
+    }
+  }
+
+  synchronized Data open(Entry e) throws Exception {
+    if (ntfs != null) return ntfs.open(e);
+    Data f = new Data(this);
+    long left = e.size < 0 ? Long.MAX_VALUE : e.size, c = e.cluster, off = 0;
+    while (off < left && c >= 2) {
+      f.add(at(c), csize);
+      off += csize;
+      c = e.contig ? c + 1 : next(c);
+      if (e.size < 0 && off > 64 << 20) throw new IOException("Sérült könyvtár");
+    }
+    f.size = e.size < 0 ? off : e.size;
+    f.valid = type == 64 && e.size >= 0 ? e.valid : f.size;
+    return f;
+  }
+
+  void copy(Entry e, OutputStream out) throws Exception {
+    Data f = open(e);
+    byte[] b = new byte[1 << 18];
+    for (long p = 0; p < f.size; ) {
+      int n = f.read(p, b, 0, b.length);
+      out.write(b, 0, n);
+      p += n;
+    }
+  }
+
+  private static List<Entry> sorted(List<Entry> r) {
+    r.sort((x, y) -> x.dir != y.dir ? (x.dir ? -1 : 1) : x.name.compareToIgnoreCase(y.name));
+    return r;
   }
 
   List<Entry> list(Entry dir) throws Exception {
+    if (ntfs != null) return sorted(ntfs.list(dir));
     byte[] d;
     if (dir == null && type == 16) d = read(rootOff, rootLen);
     else {
@@ -236,7 +293,6 @@ class Vc {
       }
       r.add(e);
     }
-    r.sort((x, y) -> x.dir != y.dir ? (x.dir ? -1 : 1) : x.name.compareToIgnoreCase(y.name));
-    return r;
+    return sorted(r);
   }
 }

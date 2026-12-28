@@ -1,6 +1,7 @@
 package hu.vcb;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.*;
@@ -47,6 +48,10 @@ public class Main extends Activity {
     root.addView(form);
     list = new ListView(this);
     list.setOnItemClickListener((a, v, p, id) -> tap(items.get(p)));
+    list.setOnItemLongClickListener((a, v, p, id) -> {
+      if (!busy && !items.get(p).dir) save(items.get(p));
+      return true;
+    });
     root.addView(list);
     setContentView(root);
     getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
@@ -170,6 +175,32 @@ public class Main extends Activity {
   private void tap(Vc.Entry e) {
     if (busy) return;
     if (e.dir) { path.push(e); run("Betöltés…", this::show); return; }
+    run("Megnyitás…", () -> {
+      Uri u = Share.add(vc.open(e), e.name);
+      runOnUiThread(() -> view(u, e.name));
+    });
+  }
+
+  private void view(Uri u, String name) {
+    try {
+      startForegroundService(new Intent(this, Keep.class));
+      startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(u, Share.mime(name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+      status.setText("Megnyitva: " + name);
+    } catch (ActivityNotFoundException x) { status.setText("Nincs alkalmazás ehhez a fájltípushoz"); }
+    catch (IllegalStateException x) { status.setText("Koppints újra a fájlra"); }
+  }
+
+  private void close() {
+    Share.clear();
+    stopService(new Intent(this, Keep.class));
+  }
+
+  @Override protected void onDestroy() {
+    if (isFinishing()) close();
+    super.onDestroy();
+  }
+
+  private void save(Vc.Entry e) {
     export = e;
     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, e.name), 3);
   }
@@ -177,7 +208,7 @@ public class Main extends Activity {
   private void back() {
     if (busy) return;
     if (vc != null && !path.isEmpty()) { path.pop(); run("Betöltés…", this::show); }
-    else if (vc != null) recreate();
+    else if (vc != null) { close(); recreate(); }
     else finish();
   }
 }
