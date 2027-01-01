@@ -136,6 +136,7 @@ class Ntfs {
         Vc.Entry e = new Vc.Entry();
         e.cluster = n;
         e.size = b.getLong(k + 48);
+        e.time = b.getLong(k + 16) / 10000 - 11644473600000L;
         e.dir = (b.getInt(k + 56) & 0x10000000) != 0;
         e.name = str(b, k + 66, b.get(k + 64) & 255);
         r.add(e);

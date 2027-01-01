@@ -2,7 +2,7 @@ plugins { id 'com.android.application' version '9.2.0' }
 android {
   namespace 'hu.vcb'
   compileSdk 37
-  defaultConfig { applicationId 'hu.vcb'; minSdk 33; targetSdk 37; versionCode 1; versionName '0.2'; ndk { abiFilters 'arm64-v8a' } }
+  defaultConfig { applicationId 'hu.vcb'; minSdk 33; targetSdk 37; versionCode 3; versionName '0.3'; ndk { abiFilters 'arm64-v8a' } }
   buildTypes { release { signingConfig signingConfigs.debug } }
   lint { checkReleaseBuilds false }
 }

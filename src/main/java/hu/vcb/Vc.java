@@ -11,7 +11,7 @@ import javax.crypto.spec.SecretKeySpec;
 /** VeraCrypt (AES-XTS) + FAT16/FAT32/exFAT, csak olvasás. */
 class Vc {
   interface Src { void read(long pos, byte[] b, int off, int len) throws Exception; }
-  static class Entry { String name; boolean dir, contig; long size, valid, cluster; }
+  static class Entry { String name; boolean dir, contig; long size, valid, cluster, time; }
 
   private final Src src;
   private Ntfs ntfs;
@@ -233,6 +233,10 @@ class Vc {
     }
   }
 
+  private static long dos(int v) {
+    return new GregorianCalendar(1980 + (v >>> 25), ((v >>> 21) & 15) - 1, (v >>> 16) & 31, (v >>> 11) & 31, (v >>> 5) & 63, (v & 31) * 2).getTimeInMillis();
+  }
+
   private static List<Entry> sorted(List<Entry> r) {
     r.sort((x, y) -> x.dir != y.dir ? (x.dir ? -1 : 1) : x.name.compareToIgnoreCase(y.name));
     return r;
@@ -260,6 +264,7 @@ class Vc {
         if ((d[i] & 255) != 0x85 || i + 64 > d.length) continue;
         int count = d[i + 1] & 255, len = d[i + 35] & 255;
         e.dir = (d[i + 4] & 16) != 0;
+        e.time = dos(b.getInt(i + 12));
         e.contig = (d[i + 33] & 2) != 0;
         e.valid = b.getLong(i + 40);
         e.cluster = b.getInt(i + 52) & 0xffffffffL;
@@ -290,6 +295,7 @@ class Vc {
         e.cluster = b.getShort(i + 26) & 0xffff;
         if (type == 32) e.cluster |= (long) (b.getShort(i + 20) & 0xffff) << 16;
         e.size = b.getInt(i + 28) & 0xffffffffL;
+        e.time = dos(b.getInt(i + 22));
       }
       r.add(e);
     }

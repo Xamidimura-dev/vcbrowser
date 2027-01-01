@@ -26,11 +26,15 @@ public class Main extends Activity {
   private ListView list;
   private TextView status;
   private EditText pass, pim;
-  private boolean busy;
+  private boolean busy, desc;
+  private int sortKey;
+  private LinearLayout header;
+  private static final String[] SORTS = {"Név", "Dátum", "Méret", "Típus"};
 
   @Override protected void onCreate(Bundle s) {
     super.onCreate(s);
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    setTitle("VC böngésző 0.3");
     root = column();
     root.setOnApplyWindowInsetsListener((v, in) -> {
       android.graphics.Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
@@ -52,6 +56,15 @@ public class Main extends Activity {
       if (!busy && !items.get(p).dir) save(items.get(p));
       return true;
     });
+    header = new LinearLayout(this);
+    header.setVisibility(View.GONE);
+    for (int k = 0; k < SORTS.length; k++) {
+      int key = k;
+      Button b = new Button(this);
+      b.setOnClickListener(x -> { desc = sortKey == key && !desc; sortKey = key; render(); });
+      header.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+    root.addView(header);
     root.addView(list);
     setContentView(root);
     getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
@@ -159,22 +172,81 @@ public class Main extends Activity {
 
   private void show() throws Exception {
     List<Vc.Entry> l = vc.list(path.peek());
-    List<String> names = new ArrayList<>();
-    for (Vc.Entry e : l) names.add(e.dir ? "📁 " + e.name : e.name + "  (" + android.text.format.Formatter.formatShortFileSize(this, e.size) + ")");
     runOnUiThread(() -> {
       items = l;
       form.setVisibility(View.GONE);
+      header.setVisibility(View.VISIBLE);
       pass.setText("");
-      list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, names));
-      StringBuilder s = new StringBuilder("/");
-      path.descendingIterator().forEachRemaining(e -> s.append(e.name).append('/'));
-      status.setText(s);
+      StringBuilder p = new StringBuilder("/");
+      path.descendingIterator().forEachRemaining(e -> p.append(e.name).append('/'));
+      status.setText(p);
+      render();
     });
+  }
+
+  private static String ext(String n) {
+    int i = n.lastIndexOf('.');
+    return i < 0 ? "" : n.substring(i + 1).toLowerCase(Locale.ROOT);
+  }
+
+  /** Névsor úgy, hogy a 2 a 10 elé kerüljön. */
+  private static int natural(String a, String b) {
+    int i = 0, j = 0;
+    while (i < a.length() && j < b.length()) {
+      char x = a.charAt(i), y = b.charAt(j);
+      if (Character.isDigit(x) && Character.isDigit(y)) {
+        int s = i, t = j;
+        while (i < a.length() && Character.isDigit(a.charAt(i))) i++;
+        while (j < b.length() && Character.isDigit(b.charAt(j))) j++;
+        int c = new java.math.BigInteger(a.substring(s, i)).compareTo(new java.math.BigInteger(b.substring(t, j)));
+        if (c != 0) return c;
+      } else {
+        int c = Character.compare(Character.toLowerCase(x), Character.toLowerCase(y));
+        if (c != 0) return c;
+        i++;
+        j++;
+      }
+    }
+    return Integer.compare(a.length() - i, b.length() - j);
+  }
+
+  private void render() {
+    Comparator<Vc.Entry> c = (a, b) -> natural(a.name, b.name);
+    if (sortKey == 1) c = Comparator.<Vc.Entry>comparingLong(x -> x.time).thenComparing(c);
+    if (sortKey == 2) c = Comparator.<Vc.Entry>comparingLong(x -> x.size).thenComparing(c);
+    if (sortKey == 3) c = Comparator.<Vc.Entry, String>comparing(x -> ext(x.name)).thenComparing(c);
+    if (desc) c = c.reversed();
+    items.sort(Comparator.<Vc.Entry, Boolean>comparing(x -> !x.dir).thenComparing(c));
+    java.text.SimpleDateFormat date = new java.text.SimpleDateFormat("yyyy.MM.dd HH:mm", Locale.ROOT);
+    List<String> names = new ArrayList<>();
+    for (Vc.Entry e : items)
+      names.add((e.dir ? "📁 " : "") + e.name + "\n" + date.format(new Date(e.time))
+          + (e.dir ? "" : "  ·  " + android.text.format.Formatter.formatShortFileSize(this, e.size)));
+    list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, names));
+    for (int k = 0; k < SORTS.length; k++)
+      ((Button) header.getChildAt(k)).setText(SORTS[k] + (k == sortKey ? (desc ? " ▼" : " ▲") : ""));
   }
 
   private void tap(Vc.Entry e) {
     if (busy) return;
     if (e.dir) { path.push(e); run("Betöltés…", this::show); return; }
+    if (Player.isVideo(e.name)) {
+      List<Vc.Entry> l = new ArrayList<>(items);
+      l.removeIf(x -> x.dir || !Player.isVideo(x.name));
+      Player.vc = vc;
+      Player.videos = l;
+      Player.index = l.indexOf(e);
+      startActivity(new Intent(this, Player.class));
+      return;
+    }
+    if (Viewer.isImage(e.name)) {
+      List<Vc.Entry> l = new ArrayList<>(items);
+      l.removeIf(x -> x.dir || !Viewer.isImage(x.name));
+      Viewer.vc = vc;
+      Viewer.images = l;
+      startActivity(new Intent(this, Viewer.class).putExtra("i", l.indexOf(e)));
+      return;
+    }
     run("Megnyitás…", () -> {
       Uri u = Share.add(vc.open(e), e.name);
       runOnUiThread(() -> view(u, e.name));
@@ -192,6 +264,10 @@ public class Main extends Activity {
 
   private void close() {
     Share.clear();
+    Player.videos = null;
+    Player.vc = null;
+    Viewer.images = null;
+    Viewer.vc = null;
     stopService(new Intent(this, Keep.class));
   }
 
